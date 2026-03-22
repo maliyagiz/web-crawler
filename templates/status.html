@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+{% block title %}Job {{ job.id[:8] }} — Status{% endblock %}
+
+{% block content %}
+<section class="card">
+    <div class="status-header">
+        <h2>Job <code>{{ job.id[:8] }}</code></h2>
+        <span id="status-badge" class="badge badge-{{ job.status }}">{{ job.status }}</span>
+    </div>
+
+    <div class="meta-grid">
+        <div class="meta-item">
+            <span class="meta-label">Origin URL</span>
+            <a href="{{ job.origin_url }}" target="_blank" class="meta-value">{{ job.origin_url }}</a>
+        </div>
+        <div class="meta-item">
+            <span class="meta-label">Max Depth</span>
+            <span class="meta-value">{{ job.max_depth }}</span>
+        </div>
+        <div class="meta-item">
+            <span class="meta-label">Rate Limit</span>
+            <span class="meta-value">{{ job.max_rate }} pages/sec</span>
+        </div>
+        <div class="meta-item">
+            <span class="meta-label">Queue Capacity</span>
+            <span class="meta-value">{{ job.max_queue_depth }}</span>
+        </div>
+        <div class="meta-item">
+            <span class="meta-label">Started</span>
+            <span class="meta-value">{{ job.created_at }}</span>
+        </div>
+    </div>
+</section>
+
+<section class="stats-row">
+    <div class="stat-card">
+        <div class="stat-value" id="stat-crawled">{{ job.pages_crawled }}</div>
+        <div class="stat-label">Pages Crawled</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" id="stat-queued">{{ job.pages_queued }}</div>
+        <div class="stat-label">Queue Depth</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value" id="stat-bp">-</div>
+        <div class="stat-label">Back Pressure</div>
+    </div>
+</section>
+
+<section class="card">
+    <div class="log-header">
+        <h3>Live Logs</h3>
+        <button id="stop-btn" class="btn btn-danger btn-small" onclick="stopJob()">Stop Crawl</button>
+    </div>
+    <div id="log-container" class="log-container">
+        <div class="log-placeholder">Connecting to live stream...</div>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const jobId = '{{ job.id }}';
+const logEl = document.getElementById('log-container');
+const crawledEl = document.getElementById('stat-crawled');
+const queuedEl = document.getElementById('stat-queued');
+const bpEl = document.getElementById('stat-bp');
+const badgeEl = document.getElementById('status-badge');
+const stopBtn = document.getElementById('stop-btn');
+
+function escapeHtml(s) {
+    const d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+}
+
+function applyStatus(d) {
+    crawledEl.textContent = d.pages_crawled ?? 0;
+    queuedEl.textContent = d.pages_queued ?? 0;
+    bpEl.textContent = d.back_pressure_active ? 'ACTIVE' : 'Normal';
+    bpEl.className = 'stat-value' + (d.back_pressure_active ? ' stat-warning' : '');
+    badgeEl.textContent = d.status || 'unknown';
+    badgeEl.className = 'badge badge-' + (d.status || 'failed');
+
+    if (d.logs && d.logs.length > 0) {
+        logEl.innerHTML = d.logs.map(l => `<div class="log-line">${escapeHtml(l)}</div>`).join('');
+        logEl.scrollTop = logEl.scrollHeight;
+    } else if (!d.is_running) {
+        logEl.innerHTML = `<div class="log-line">Crawl ${escapeHtml(d.status || 'finished')}. ${d.pages_crawled || 0} pages indexed.</div>`;
+    }
+
+    if (!d.is_running) {
+        stopBtn.style.display = 'none';
+    }
+}
+
+async function fetchLatestStatus() {
+    const resp = await fetch('/api/status/' + jobId);
+    if (!resp.ok) {
+        throw new Error('status fetch failed');
+    }
+    const data = await resp.json();
+    applyStatus(data);
+    return data;
+}
+
+async function fetchFinalStatus() {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+        const latest = await fetchLatestStatus();
+        if (!latest.is_running && latest.status !== 'running') {
+            return latest;
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    return fetchLatestStatus();
+}
+
+function connectSSE() {
+    const es = new EventSource('/api/status/' + jobId + '/stream');
+    let closedByClient = false;
+
+    es.onmessage = async (event) => {
+        const d = JSON.parse(event.data);
+        applyStatus(d);
+
+        if (!d.is_running) {
+            closedByClient = true;
+            es.close();
+            try {
+                await fetchFinalStatus();
+            } catch (err) {
+                // Final poll is best-effort; the last SSE payload is still shown.
+            }
+        }
+    };
+
+    es.onerror = async () => {
+        es.close();
+        if (closedByClient) {
+            return;
+        }
+
+        try {
+            const latest = await fetchLatestStatus();
+            if (latest.is_running) {
+                setTimeout(connectSSE, 2000);
+            }
+        } catch (err) {
+            logEl.innerHTML = `<div class="log-line">Stream disconnected. Retrying...</div>`;
+            setTimeout(connectSSE, 2000);
+        }
+    };
+}
+
+async function stopJob() {
+    if (!confirm('Stop this crawl job?')) return;
+    try {
+        await fetch('/api/stop/' + jobId, {method: 'POST'});
+        badgeEl.textContent = 'paused';
+        badgeEl.className = 'badge badge-paused';
+        stopBtn.style.display = 'none';
+    } catch (e) {
+        alert('Failed to stop job');
+    }
+}
+
+fetchLatestStatus().catch(() => {});
+connectSSE();
+</script>
+{% endblock %}

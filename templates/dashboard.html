@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — Web Crawler{% endblock %}
+
+{% block content %}
+<section class="card">
+    <h2>Start New Crawl</h2>
+    <form id="crawl-form" class="crawl-form">
+        <div class="form-row">
+            <div class="form-group grow">
+                <label for="origin_url">Origin URL</label>
+                <input type="url" id="origin_url" name="origin_url"
+                       placeholder="https://example.com" required>
+            </div>
+            <div class="form-group">
+                <label for="max_depth">Depth (k)</label>
+                <input type="number" id="max_depth" name="max_depth"
+                       value="2" min="0" max="10" required>
+            </div>
+        </div>
+        <details class="advanced-toggle">
+            <summary>Advanced options</summary>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="max_rate">Max pages/sec</label>
+                    <input type="number" id="max_rate" name="max_rate"
+                           value="5" min="0.1" max="100" step="0.1">
+                </div>
+                <div class="form-group">
+                    <label for="max_queue_depth">Max queue depth</label>
+                    <input type="number" id="max_queue_depth" name="max_queue_depth"
+                           value="1000" min="10" max="100000">
+                </div>
+            </div>
+        </details>
+        <button type="submit" class="btn btn-primary">Start Crawl</button>
+    </form>
+</section>
+
+{% if interrupted %}
+<section class="card card-warning">
+    <h2>Interrupted Jobs</h2>
+    <p class="subtitle">These jobs were interrupted and can be resumed.</p>
+    <table class="jobs-table">
+        <thead>
+            <tr>
+                <th>Job ID</th>
+                <th>Origin</th>
+                <th>Depth</th>
+                <th>Pages Crawled</th>
+                <th>Action</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for j in interrupted %}
+            <tr>
+                <td><code>{{ j.id[:8] }}</code></td>
+                <td class="url-cell">{{ j.origin_url }}</td>
+                <td>{{ j.max_depth }}</td>
+                <td>{{ j.pages_crawled }}</td>
+                <td><button class="btn btn-small btn-resume"
+                            onclick="resumeJob('{{ j.id }}')">Resume</button></td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endif %}
+
+<section class="card">
+    <h2>Crawl Jobs</h2>
+    <div id="jobs-container">
+        <table class="jobs-table">
+            <thead>
+                <tr>
+                    <th>Job ID</th>
+                    <th>Origin</th>
+                    <th>Depth</th>
+                    <th>Status</th>
+                    <th>Pages Crawled</th>
+                    <th>Queue</th>
+                    <th>Back Pressure</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody id="jobs-body">
+            {% for j in jobs %}
+                <tr id="job-{{ j.id }}">
+                    <td><a href="/status/{{ j.id }}"><code>{{ j.id[:8] }}</code></a></td>
+                    <td class="url-cell">{{ j.origin_url }}</td>
+                    <td>{{ j.max_depth }}</td>
+                    <td><span class="badge badge-{{ j.status }}">{{ j.status }}</span></td>
+                    <td>{{ j.pages_crawled }}</td>
+                    <td>{{ j.pages_queued }}</td>
+                    <td>-</td>
+                    <td><a href="/status/{{ j.id }}" class="btn btn-small">View</a></td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById('crawl-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button[type=submit]');
+    btn.disabled = true;
+    btn.textContent = 'Starting...';
+
+    const body = {
+        origin_url: document.getElementById('origin_url').value,
+        max_depth: parseInt(document.getElementById('max_depth').value),
+        max_rate: parseFloat(document.getElementById('max_rate').value),
+        max_queue_depth: parseInt(document.getElementById('max_queue_depth').value),
+    };
+
+    try {
+        const resp = await fetch('/api/index', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body),
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+            window.location.href = '/status/' + data.job_id;
+        } else {
+            alert(data.error || 'Failed to start crawl');
+        }
+    } catch (err) {
+        alert('Network error: ' + err.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Start Crawl';
+    }
+});
+
+async function resumeJob(jobId) {
+    try {
+        const resp = await fetch('/api/resume/' + jobId, {method: 'POST'});
+        const data = await resp.json();
+        if (resp.ok) {
+            window.location.href = '/status/' + data.job_id;
+        } else {
+            alert(data.error || 'Failed to resume');
+        }
+    } catch (err) {
+        alert('Network error: ' + err.message);
+    }
+}
+
+refreshJobs();
+setInterval(refreshJobs, 3000);
+
+async function refreshJobs() {
+    try {
+        const resp = await fetch('/api/jobs');
+        const jobs = await resp.json();
+        const tbody = document.getElementById('jobs-body');
+        tbody.innerHTML = '';
+        jobs.forEach(j => {
+            const bp = j.back_pressure_active
+                ? '<span class="badge badge-warning">ACTIVE</span>'
+                : '<span class="badge badge-ok">normal</span>';
+            const statusClass = j.is_running ? 'running' : j.status;
+            tbody.innerHTML += `
+                <tr>
+                    <td><a href="/status/${j.id}"><code>${j.id.substring(0,8)}</code></a></td>
+                    <td class="url-cell">${j.origin_url}</td>
+                    <td>${j.max_depth}</td>
+                    <td><span class="badge badge-${statusClass}">${j.status}</span></td>
+                    <td>${j.pages_crawled}</td>
+                    <td>${j.pages_queued}</td>
+                    <td>${bp}</td>
+                    <td><a href="/status/${j.id}" class="btn btn-small">View</a></td>
+                </tr>`;
+        });
+    } catch (e) {}
+}
+</script>
+{% endblock %}
