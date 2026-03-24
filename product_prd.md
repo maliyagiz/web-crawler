@@ -174,4 +174,5 @@ Persisted frontier for resume support.
 | `html_parser.py` | Native HTML parser |
 | `templates/` | Jinja2 HTML templates |
 | `static/` | CSS and JavaScript assets |
+| `data/storage/` | Crawled word index files (one per letter: `a.data` … `z.data`) |
 | `requirements.txt` | Python dependencies |

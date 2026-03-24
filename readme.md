@@ -104,6 +104,11 @@ web-crawler/
 ├── static/
 │   ├── css/style.css   Dashboard styles
 │   └── js/app.js       Client-side utilities
+├── data/
+│   └── storage/        Crawled word index exported by first letter
+│       ├── a.data      Words starting with 'a' (word  url  origin  depth  freq)
+│       ├── b.data
+│       └── ...z.data
 ├── requirements.txt    Python dependencies
 ├── product_prd.md      Product Requirements Document
 ├── recommendation.md   Production deployment recommendations
